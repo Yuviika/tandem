@@ -1,13 +1,14 @@
 {
   "name": "tandem",
-  "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/web",
+    "apps/api"
+  ],
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
-  },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs"
+    "dev:web": "npm run dev --workspace=@tandem/web",
+    "dev:api": "npm run dev --workspace=@tandem/api",
+    "build": "npm run build --workspace=@tandem/web && npm run build --workspace=@tandem/api"
+  }
 }

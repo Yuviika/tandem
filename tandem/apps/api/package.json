@@ -1,14 +1,11 @@
 {
-  "name": "tandem",
+  "name": "@tandem/api",
   "private": true,
   "version": "0.1.0",
-  "workspaces": [
-    "apps/web",
-    "apps/api"
-  ],
+  "type": "module",
   "scripts": {
-    "dev:web": "npm run dev --workspace=@tandem/web",
-    "dev:api": "npm run dev --workspace=@tandem/api",
-    "build": "npm run build --workspace=@tandem/web && npm run build --workspace=@tandem/api"
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc",
+    "start": "node dist/server.js"
   }
 }
