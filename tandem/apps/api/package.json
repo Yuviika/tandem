@@ -1,0 +1,14 @@
+{
+  "name": "tandem",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/web",
+    "apps/api"
+  ],
+  "scripts": {
+    "dev:web": "npm run dev --workspace=@tandem/web",
+    "dev:api": "npm run dev --workspace=@tandem/api",
+    "build": "npm run build --workspace=@tandem/web && npm run build --workspace=@tandem/api"
+  }
+}
