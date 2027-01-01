@@ -945,6 +945,258 @@ app.delete(
   })
 );
 
+const emptyEditorContent = JSON.stringify({
+  type: "doc",
+  content: [{ type: "paragraph" }]
+});
+
+const createDocumentInput = z.object({
+  title: z.string().trim().min(1).max(200).optional()
+});
+
+const updateDocumentInput = z.object({
+  title: z.string().trim().min(1).max(200).optional(),
+  content: z.string().max(1_000_000).optional()
+}).refine((value) => Object.keys(value).length > 0);
+
+function isValidEditorContent(value: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "type" in parsed &&
+      parsed.type === "doc"
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function canAccessDocument(
+  documentId: string,
+  userId: string,
+  write: boolean
+) {
+  const document = await prisma.document.findUnique({
+    where: { id: documentId },
+    select: { id: true, workspaceId: true }
+  });
+
+  if (!document) return null;
+
+  const membership = await membershipFor(document.workspaceId, userId);
+  if (!membership) return null;
+
+  if (write && !editorRoles.includes(membership.role)) {
+    return { forbidden: true as const };
+  }
+
+  return { document, membership };
+}
+
+app.get(
+  "/api/v1/workspaces/:workspaceId/documents",
+  requireAuth,
+  requireRole(...allWorkspaceRoles),
+  asyncRoute(async (request, response) => {
+    const documents = await prisma.document.findMany({
+      where: { workspaceId: routeParam(request, "workspaceId") },
+      orderBy: { updatedAt: "desc" },
+      select: {
+        id: true,
+        title: true,
+        updatedAt: true,
+        createdBy: { select: { id: true, name: true } }
+      }
+    });
+
+    response.json({ documents });
+  })
+);
+
+app.post(
+  "/api/v1/workspaces/:workspaceId/documents",
+  requireAuth,
+  requireRole(...editorRoles),
+  asyncRoute(async (request, response) => {
+    const parsed = createDocumentInput.safeParse(request.body);
+
+    if (!parsed.success) {
+      response.status(400).json({
+        error: "INVALID_INPUT",
+        details: parsed.error.flatten()
+      });
+      return;
+    }
+
+    const document = await prisma.document.create({
+      data: {
+        workspaceId: routeParam(request, "workspaceId"),
+        createdById: currentUser(response).id,
+        title: parsed.data.title ?? "Untitled document",
+        content: emptyEditorContent
+      }
+    });
+
+    response.status(201).json({ document });
+  })
+);
+
+app.get(
+  "/api/v1/documents/:documentId",
+  requireAuth,
+  asyncRoute(async (request, response) => {
+    const documentId = routeParam(request, "documentId");
+    const access = await canAccessDocument(
+      documentId,
+      currentUser(response).id,
+      false
+    );
+
+    if (!access) {
+      response.status(404).json({ error: "DOCUMENT_NOT_FOUND" });
+      return;
+    }
+
+    const document = await prisma.document.findUnique({
+      where: { id: documentId },
+      include: {
+        createdBy: { select: { id: true, name: true } }
+      }
+    });
+
+    response.json({ document });
+  })
+);
+
+app.patch(
+  "/api/v1/documents/:documentId",
+  requireAuth,
+  asyncRoute(async (request, response) => {
+    const parsed = updateDocumentInput.safeParse(request.body);
+
+    if (!parsed.success) {
+      response.status(400).json({
+        error: "INVALID_INPUT",
+        details: parsed.error.flatten()
+      });
+      return;
+    }
+
+    if (
+      parsed.data.content !== undefined &&
+      !isValidEditorContent(parsed.data.content)
+    ) {
+      response.status(400).json({ error: "INVALID_DOCUMENT_CONTENT" });
+      return;
+    }
+
+    const documentId = routeParam(request, "documentId");
+    const access = await canAccessDocument(
+      documentId,
+      currentUser(response).id,
+      true
+    );
+
+    if (!access) {
+      response.status(404).json({ error: "DOCUMENT_NOT_FOUND" });
+      return;
+    }
+
+    if ("forbidden" in access) {
+      response.status(403).json({ error: "INSUFFICIENT_ROLE" });
+      return;
+    }
+
+    const document = await prisma.document.update({
+      where: { id: documentId },
+      data: parsed.data
+    });
+
+    response.json({ document });
+  })
+);
+
+app.get(
+  "/api/v1/documents/:documentId/versions",
+  requireAuth,
+  asyncRoute(async (request, response) => {
+    const documentId = routeParam(request, "documentId");
+    const access = await canAccessDocument(
+      documentId,
+      currentUser(response).id,
+      false
+    );
+
+    if (!access) {
+      response.status(404).json({ error: "DOCUMENT_NOT_FOUND" });
+      return;
+    }
+
+    const versions = await prisma.documentVersion.findMany({
+      where: { documentId },
+      orderBy: { createdAt: "desc" },
+      include: {
+        createdBy: { select: { id: true, name: true } }
+      }
+    });
+
+    response.json({ versions });
+  })
+);
+
+app.post(
+  "/api/v1/documents/:documentId/versions",
+  requireAuth,
+  asyncRoute(async (request, response) => {
+    const parsed = z.object({
+      label: z.string().trim().max(120).optional()
+    }).safeParse(request.body);
+
+    if (!parsed.success) {
+      response.status(400).json({ error: "INVALID_INPUT" });
+      return;
+    }
+
+    const documentId = routeParam(request, "documentId");
+    const access = await canAccessDocument(
+      documentId,
+      currentUser(response).id,
+      true
+    );
+
+    if (!access) {
+      response.status(404).json({ error: "DOCUMENT_NOT_FOUND" });
+      return;
+    }
+
+    if ("forbidden" in access) {
+      response.status(403).json({ error: "INSUFFICIENT_ROLE" });
+      return;
+    }
+
+    const document = await prisma.document.findUnique({
+      where: { id: documentId }
+    });
+
+    if (!document) {
+      response.status(404).json({ error: "DOCUMENT_NOT_FOUND" });
+      return;
+    }
+
+    const version = await prisma.documentVersion.create({
+      data: {
+        documentId,
+        createdById: currentUser(response).id,
+        label: parsed.data.label,
+        content: document.content
+      }
+    });
+
+    response.status(201).json({ version });
+  })
+);
 
 app.use(
   (
