@@ -594,6 +594,357 @@ app.delete(
     response.status(204).end();
   })
 );
+const allWorkspaceRoles: WorkspaceRole[] = [
+  WorkspaceRole.OWNER,
+  WorkspaceRole.ADMIN,
+  WorkspaceRole.EDITOR,
+  WorkspaceRole.VIEWER
+];
+
+const editorRoles: WorkspaceRole[] = [
+  WorkspaceRole.OWNER,
+  WorkspaceRole.ADMIN,
+  WorkspaceRole.EDITOR
+];
+
+const projectInput = z.object({
+  name: z.string().trim().min(1).max(120),
+  description: z.string().trim().max(5000).optional()
+});
+
+const projectPatchInput = z.object({
+  name: z.string().trim().min(1).max(120).optional(),
+  description: z.string().trim().max(5000).optional(),
+  archived: z.boolean().optional()
+}).refine((value) => Object.keys(value).length > 0);
+
+const taskInput = z.object({
+  title: z.string().trim().min(1).max(200),
+  description: z.string().trim().max(10000).optional(),
+  status: z.enum(["TODO", "IN_PROGRESS", "DONE"]).optional(),
+  priority: z.enum(["LOW", "MEDIUM", "HIGH", "URGENT"]).optional(),
+  dueAt: z.string().datetime().nullable().optional(),
+  assigneeId: z.string().nullable().optional(),
+  position: z.number().int().min(0).optional()
+}).refine((value) => Object.keys(value).length > 0);
+
+async function canAccessProject(
+  projectId: string,
+  userId: string,
+  write: boolean
+) {
+  const project = await prisma.project.findUnique({
+    where: { id: projectId },
+    select: { id: true, workspaceId: true }
+  });
+
+  if (!project) return null;
+
+  const membership = await membershipFor(project.workspaceId, userId);
+  if (!membership) return null;
+
+  if (write && !editorRoles.includes(membership.role)) {
+    return { forbidden: true as const };
+  }
+
+  return { project, membership };
+}
+
+app.get(
+  "/api/v1/workspaces/:workspaceId/projects",
+  requireAuth,
+  requireRole(...allWorkspaceRoles),
+  asyncRoute(async (request, response) => {
+    const projects = await prisma.project.findMany({
+      where: {
+        workspaceId: routeParam(request, "workspaceId"),
+        archivedAt: null
+      },
+      orderBy: { updatedAt: "desc" },
+      include: {
+        _count: { select: { tasks: true } }
+      }
+    });
+
+    response.json({ projects });
+  })
+);
+
+app.post(
+  "/api/v1/workspaces/:workspaceId/projects",
+  requireAuth,
+  requireRole(...editorRoles),
+  asyncRoute(async (request, response) => {
+    const parsed = projectInput.safeParse(request.body);
+
+    if (!parsed.success) {
+      response.status(400).json({
+        error: "INVALID_INPUT",
+        details: parsed.error.flatten()
+      });
+      return;
+    }
+
+    const project = await prisma.project.create({
+      data: {
+        workspaceId: routeParam(request, "workspaceId"),
+        name: parsed.data.name,
+        description: parsed.data.description ?? ""
+      }
+    });
+
+    response.status(201).json({ project });
+  })
+);
+
+app.get(
+  "/api/v1/projects/:projectId",
+  requireAuth,
+  asyncRoute(async (request, response) => {
+    const access = await canAccessProject(
+      routeParam(request, "projectId"),
+      currentUser(response).id,
+      false
+    );
+
+    if (!access || "forbidden" in access) {
+      response.status(404).json({ error: "PROJECT_NOT_FOUND" });
+      return;
+    }
+
+    const project = await prisma.project.findUnique({
+      where: { id: routeParam(request, "projectId") },
+      include: {
+        tasks: {
+          where: {},
+          orderBy: [{ status: "asc" }, { position: "asc" }, { createdAt: "asc" }],
+          include: {
+            assignee: {
+              select: { id: true, name: true, email: true, avatarUrl: true }
+            }
+          }
+        }
+      }
+    });
+
+    response.json({ project });
+  })
+);
+
+app.patch(
+  "/api/v1/projects/:projectId",
+  requireAuth,
+  asyncRoute(async (request, response) => {
+    const parsed = projectPatchInput.safeParse(request.body);
+
+    if (!parsed.success) {
+      response.status(400).json({
+        error: "INVALID_INPUT",
+        details: parsed.error.flatten()
+      });
+      return;
+    }
+
+    const access = await canAccessProject(
+      routeParam(request, "projectId"),
+      currentUser(response).id,
+      true
+    );
+
+    if (!access) {
+      response.status(404).json({ error: "PROJECT_NOT_FOUND" });
+      return;
+    }
+
+    if ("forbidden" in access) {
+      response.status(403).json({ error: "INSUFFICIENT_ROLE" });
+      return;
+    }
+
+    const { archived, ...fields } = parsed.data;
+    const project = await prisma.project.update({
+      where: { id: routeParam(request, "projectId") },
+      data: {
+        ...fields,
+        ...(archived === undefined
+          ? {}
+          : { archivedAt: archived ? new Date() : null })
+      }
+    });
+
+    response.json({ project });
+  })
+);
+
+app.post(
+  "/api/v1/projects/:projectId/tasks",
+  requireAuth,
+  asyncRoute(async (request, response) => {
+    const parsed = taskInput.safeParse(request.body);
+
+    if (!parsed.success || !parsed.data.title) {
+      response.status(400).json({
+        error: "INVALID_INPUT",
+        details: parsed.success ? undefined : parsed.error.flatten()
+      });
+      return;
+    }
+
+    const access = await canAccessProject(
+      routeParam(request, "projectId"),
+      currentUser(response).id,
+      true
+    );
+
+    if (!access) {
+      response.status(404).json({ error: "PROJECT_NOT_FOUND" });
+      return;
+    }
+
+    if ("forbidden" in access) {
+      response.status(403).json({ error: "INSUFFICIENT_ROLE" });
+      return;
+    }
+
+    if (parsed.data.assigneeId) {
+      const assigneeMembership = await membershipFor(
+        access.project.workspaceId,
+        parsed.data.assigneeId
+      );
+      if (!assigneeMembership) {
+        response.status(400).json({ error: "ASSIGNEE_NOT_IN_WORKSPACE" });
+        return;
+      }
+    }
+
+    const task = await prisma.task.create({
+      data: {
+        projectId: routeParam(request, "projectId"),
+        title: parsed.data.title,
+        description: parsed.data.description ?? "",
+        status: parsed.data.status,
+        priority: parsed.data.priority,
+        dueAt: parsed.data.dueAt ? new Date(parsed.data.dueAt) : null,
+        assigneeId: parsed.data.assigneeId ?? null,
+        position: parsed.data.position ?? 0
+      },
+      include: {
+        assignee: {
+          select: { id: true, name: true, email: true, avatarUrl: true }
+        }
+      }
+    });
+
+    response.status(201).json({ task });
+  })
+);
+
+app.patch(
+  "/api/v1/tasks/:taskId",
+  requireAuth,
+  asyncRoute(async (request, response) => {
+    const parsed = taskInput.safeParse(request.body);
+
+    if (!parsed.success) {
+      response.status(400).json({
+        error: "INVALID_INPUT",
+        details: parsed.error.flatten()
+      });
+      return;
+    }
+
+    const existing = await prisma.task.findUnique({
+      where: { id: routeParam(request, "taskId") },
+      select: { id: true, projectId: true }
+    });
+
+    if (!existing) {
+      response.status(404).json({ error: "TASK_NOT_FOUND" });
+      return;
+    }
+
+    const access = await canAccessProject(
+      existing.projectId,
+      currentUser(response).id,
+      true
+    );
+
+    if (!access) {
+      response.status(404).json({ error: "TASK_NOT_FOUND" });
+      return;
+    }
+
+    if ("forbidden" in access) {
+      response.status(403).json({ error: "INSUFFICIENT_ROLE" });
+      return;
+    }
+
+    if (parsed.data.assigneeId) {
+      const assigneeMembership = await membershipFor(
+        access.project.workspaceId,
+        parsed.data.assigneeId
+      );
+      if (!assigneeMembership) {
+        response.status(400).json({ error: "ASSIGNEE_NOT_IN_WORKSPACE" });
+        return;
+      }
+    }
+
+    const { dueAt, ...fields } = parsed.data;
+    const task = await prisma.task.update({
+      where: { id: existing.id },
+      data: {
+        ...fields,
+        ...(dueAt === undefined
+          ? {}
+          : { dueAt: dueAt ? new Date(dueAt) : null })
+      },
+      include: {
+        assignee: {
+          select: { id: true, name: true, email: true, avatarUrl: true }
+        }
+      }
+    });
+
+    response.json({ task });
+  })
+);
+
+app.delete(
+  "/api/v1/tasks/:taskId",
+  requireAuth,
+  asyncRoute(async (request, response) => {
+    const existing = await prisma.task.findUnique({
+      where: { id: routeParam(request, "taskId") },
+      select: { id: true, projectId: true }
+    });
+
+    if (!existing) {
+      response.status(404).json({ error: "TASK_NOT_FOUND" });
+      return;
+    }
+
+    const access = await canAccessProject(
+      existing.projectId,
+      currentUser(response).id,
+      true
+    );
+
+    if (!access) {
+      response.status(404).json({ error: "TASK_NOT_FOUND" });
+      return;
+    }
+
+    if ("forbidden" in access) {
+      response.status(403).json({ error: "INSUFFICIENT_ROLE" });
+      return;
+    }
+
+    await prisma.task.delete({ where: { id: existing.id } });
+    response.status(204).end();
+  })
+);
+
 
 app.use(
   (
