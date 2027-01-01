@@ -10,5 +10,9 @@
     "dev:web": "npm run dev --workspace=@tandem/web",
     "dev:api": "npm run dev --workspace=@tandem/api",
     "build": "npm run build --workspace=@tandem/web && npm run build --workspace=@tandem/api"
+  },
+  "overrides": {
+    "deepmerge-ts": "8.0.2",
+    "effect": "3.22.1"
   }
 }
