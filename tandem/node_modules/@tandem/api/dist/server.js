@@ -468,7 +468,7 @@ async function canAccessProject(projectId, userId, write) {
 app.get("/api/v1/workspaces/:workspaceId/projects", requireAuth, requireRole(...allWorkspaceRoles), asyncRoute(async (request, response) => {
     const projects = await prisma.project.findMany({
         where: {
-            workspaceId: request.params.workspaceId,
+            workspaceId: routeParam(request, "workspaceId"),
             archivedAt: null
         },
         orderBy: { updatedAt: "desc" },
@@ -489,7 +489,7 @@ app.post("/api/v1/workspaces/:workspaceId/projects", requireAuth, requireRole(..
     }
     const project = await prisma.project.create({
         data: {
-            workspaceId: request.params.workspaceId,
+            workspaceId: routeParam(request, "workspaceId"),
             name: parsed.data.name,
             description: parsed.data.description ?? ""
         }
